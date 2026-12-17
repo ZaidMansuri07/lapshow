@@ -24,9 +24,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val Bg = Color(0xFF0B0E12)
@@ -58,14 +60,19 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun App() {
     val ctx = LocalContext.current
-    var gistId by remember { mutableStateOf(StatusStore.gistId(ctx)) }
+    // Setup is shown only when there is nothing to read, or when asked for explicitly —
+    // a baked-in id means a fresh install lands straight on the dashboard.
+    var showSetup by remember { mutableStateOf(StatusStore.gistId(ctx) == null) }
 
     MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg)) {
         Surface(color = Bg, modifier = Modifier.fillMaxSize()) {
-            if (gistId == null) {
-                Setup(onSaved = { gistId = it })
+            if (showSetup) {
+                Setup(
+                    canCancel = StatusStore.gistId(ctx) != null,
+                    onDone = { showSetup = false },
+                )
             } else {
-                Dashboard(onChangeSource = { gistId = null })
+                Dashboard(onChangeSource = { showSetup = true })
             }
         }
     }
@@ -74,14 +81,27 @@ private fun App() {
 // ----------------------------------------------------------------- first run
 
 @Composable
-private fun Setup(onSaved: (String) -> Unit) {
+private fun Setup(canCancel: Boolean, onDone: () -> Unit) {
     val ctx = LocalContext.current
-    var text by remember { mutableStateOf("") }
+    var id by remember { mutableStateOf(StatusStore.gistId(ctx).orEmpty()) }
+    var token by remember { mutableStateOf(StatusStore.token(ctx).orEmpty()) }
+
+    val field = androidx.compose.ui.text.TextStyle(
+        fontFamily = FontFamily.Monospace, fontSize = 15.sp, color = Bright,
+    )
+    val colors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = Live,
+        unfocusedBorderColor = Hair,
+        focusedLabelColor = Live,
+        unfocusedLabelColor = Faint,
+        cursorColor = Live,
+    )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -91,32 +111,61 @@ private fun Setup(onSaved: (String) -> Unit) {
             "Paste the gist id the agent printed when you set it up on the laptop.",
             color = Mid, fontSize = 15.sp, lineHeight = 22.sp,
         )
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(26.dp))
+
         OutlinedTextField(
-            value = text,
-            onValueChange = { text = it },
+            value = id,
+            onValueChange = { id = it },
             singleLine = true,
             label = { Text("gist id") },
-            placeholder = { Text("1411f4c7…", color = Faint) },
-            textStyle = androidx.compose.ui.text.TextStyle(
-                fontFamily = FontFamily.Monospace, fontSize = 15.sp, color = Bright,
-            ),
+            textStyle = field,
+            colors = colors,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(22.dp))
+        Text("TO END PROCESSES", color = Faint, fontSize = 11.sp, letterSpacing = 1.6.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Optional. A GitHub token with only the \"gist\" scope lets the app write " +
+                "commands the laptop picks up. Leave it empty and lapshow stays read-only.",
+            color = Mid, fontSize = 13.sp, lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = token,
+            onValueChange = { token = it },
+            singleLine = true,
+            label = { Text("github token") },
+            textStyle = field,
+            colors = colors,
+            visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(20.dp))
+
+        Spacer(Modifier.height(22.dp))
         Button(
             onClick = {
-                val id = text.trim().substringAfterLast('/')
-                if (id.isNotEmpty()) {
-                    StatusStore.setGistId(ctx, id)
-                    onSaved(id)
+                val clean = id.trim().substringAfterLast('/')
+                if (clean.isNotEmpty()) {
+                    if (clean != StatusStore.gistId(ctx)) StatusStore.setGistId(ctx, clean)
+                    StatusStore.setToken(ctx, token)
+                    onDone()
                 }
             },
-            enabled = text.isNotBlank(),
+            enabled = id.isNotBlank(),
             colors = ButtonDefaults.buttonColors(containerColor = Live, contentColor = Bg),
             modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text("Connect", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+        ) { Text("Save", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+
+        if (canCancel) {
+            TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel", color = Faint, fontSize = 14.sp)
+            }
+        }
+        Spacer(Modifier.height(30.dp))
     }
 }
 
@@ -130,17 +179,71 @@ private fun Dashboard(onChangeSource: () -> Unit) {
     var loading by remember { mutableStateOf(status == null) }
     var tick by remember { mutableIntStateOf(0) }
 
+    val canControl = remember { StatusStore.canControl(ctx) }
+    var pending by remember { mutableStateOf<Proc?>(null) }
+    var awaiting by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var noteOk by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+
     // Poll while the screen is open. The raw gist URL has no rate limit, so this is cheap.
     LaunchedEffect(Unit) {
         while (true) {
             loading = status == null
             val result = withContext(Dispatchers.IO) { StatusStore.fetch(ctx) }
-            result.onSuccess { status = it; error = null }
-                .onFailure { if (status == null) error = it.message ?: "Could not reach the gist" }
+            result.onSuccess { s ->
+                status = s
+                error = null
+                // The laptop reports the outcome of a command in the next reading.
+                s.lastCommand?.let { c ->
+                    if (c.id == awaiting) {
+                        note = c.message
+                        noteOk = c.ok
+                        awaiting = null
+                    }
+                }
+            }.onFailure { if (status == null) error = it.message ?: "Could not reach the gist" }
             loading = false
-            // re-render the "updated Ns ago" line between fetches
-            repeat(10) { delay(1_000); tick++ }
+            // While a command is in flight, check back faster than the usual cadence.
+            val waits = if (awaiting != null) 3 else 10
+            repeat(waits) { delay(1_000); tick++ }
         }
+    }
+
+    pending?.let { proc ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            containerColor = Color(0xFF131A21),
+            title = { Text("End ${proc.name}?", color = Bright, fontSize = 18.sp) },
+            text = {
+                Text(
+                    "This force-ends pid ${proc.pid} on ${status?.host ?: "the laptop"}. " +
+                        "Anything unsaved in it is lost.",
+                    color = Mid, fontSize = 14.sp, lineHeight = 20.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pending = null
+                    note = "Sending…"
+                    noteOk = true
+                    scope.launch {
+                        val sent = withContext(Dispatchers.IO) { StatusStore.sendKill(ctx, proc) }
+                        sent.onSuccess { id ->
+                            awaiting = id
+                            note = "Asked the laptop to end ${proc.name}…"
+                            noteOk = true
+                        }.onFailure {
+                            note = it.message ?: "Could not send the command"
+                            noteOk = false
+                        }
+                    }
+                }) { Text("End it", color = Hot, fontSize = 15.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pending = null }) { Text("Cancel", color = Mid, fontSize = 15.sp) }
+            },
+        )
     }
 
     Column(
@@ -193,17 +296,46 @@ private fun Dashboard(onChangeSource: () -> Unit) {
 
         if (s.topProcesses.isNotEmpty()) {
             Spacer(Modifier.height(26.dp))
-            Text("HEAVIEST", color = Faint, fontSize = 11.sp, letterSpacing = 1.6.sp)
-            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("HEAVIEST", color = Faint, fontSize = 11.sp, letterSpacing = 1.6.sp)
+                Spacer(Modifier.weight(1f))
+                if (!canControl) {
+                    Text("read-only", color = Faint, fontSize = 11.sp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             s.topProcesses.forEach { p ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                ) {
                     Text(
                         p.name, color = Mid, fontSize = 14.sp, maxLines = 1,
                         modifier = Modifier.weight(1f),
                     )
                     Text("${p.mb} MB", color = Bright, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                    if (canControl && p.pid > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(
+                            onClick = { pending = p },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) { Text("End", color = Hot, fontSize = 13.sp) }
+                    }
                 }
             }
+            if (!canControl) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Add a GitHub token under Change to end processes from here.",
+                    color = Faint, fontSize = 12.sp, lineHeight = 17.sp,
+                )
+            }
+        }
+
+        note?.let {
+            Spacer(Modifier.height(20.dp))
+            Text(it, color = if (noteOk) Live else Hot, fontSize = 13.sp, lineHeight = 18.sp)
         }
 
         Spacer(Modifier.height(40.dp))

@@ -20,7 +20,7 @@ class RefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     override suspend fun doWork(): Result {
         if (StatusStore.gistId(applicationContext) == null) return Result.success()
         val fetched = StatusStore.fetch(applicationContext)
-        LapWidget().updateAll(applicationContext)
+        LapWidget.all.forEach { runCatching { it.updateAll(applicationContext) } }
         return if (fetched.isSuccess) Result.success() else Result.retry()
     }
 

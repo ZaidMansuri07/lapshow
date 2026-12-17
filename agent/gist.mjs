@@ -66,6 +66,17 @@ export async function createGist(token, firstPayload) {
   return { id: gist.id, owner: gist.owner?.login ?? null, htmlUrl: gist.html_url }
 }
 
+/** Read one file out of the gist. Authenticated, so it is never a stale CDN copy. */
+export async function readGistFile(token, gistId, name) {
+  const gist = await api(token, 'GET', `/gists/${gistId}`)
+  return gist?.files?.[name]?.content ?? null
+}
+
+/** Blank a file we have finished with, so the same command isn't picked up twice. */
+export async function clearGistFile(token, gistId, name) {
+  await api(token, 'PATCH', `/gists/${gistId}`, { files: { [name]: { content: '{}' } } })
+}
+
 export async function pushStatus(token, gistId, payload) {
   await api(token, 'PATCH', `/gists/${gistId}`, {
     files: { [FILE_NAME]: { content: JSON.stringify(payload) } },

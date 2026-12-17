@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">lapshow</string>
-    <string name="widget_label">Laptop</string>
-    <string name="widget_description">Battery, CPU and memory of your laptop.</string>
+
+    <string name="widget_4x2">Laptop 4×2</string>
+    <string name="widget_4x1">Laptop 4×1</string>
+    <string name="widget_2x2">Laptop 2×2</string>
+    <string name="widget_2x1">Laptop 2×1</string>
+
+    <string name="widget_desc_4x2">Battery, CPU, memory, free disk and uptime.</string>
+    <string name="widget_desc_4x1">One line: battery, CPU and memory.</string>
+    <string name="widget_desc_2x2">Battery large, with CPU and memory.</string>
+    <string name="widget_desc_2x1">Battery at a glance.</string>
 </resources>

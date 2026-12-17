@@ -8,6 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 /** One reading of the laptop, as the agent last wrote it. */
 data class Status(
@@ -32,17 +33,22 @@ data class Status(
     val netIp: String?,
     val gpu: String?,
     val topProcesses: List<Proc>,
+    val lastCommand: CommandResult?,
 ) {
     /** The agent pushes every minute, so nothing newer than ~3 min means the laptop is away. */
     fun isAwake(now: Long = System.currentTimeMillis()) = now - at < 3 * 60_000L
 }
 
-data class Proc(val name: String, val mb: Int, val cpu: Double)
+data class Proc(val name: String, val mb: Int, val cpu: Double, val pid: Int)
+
+/** What the laptop made of the last command the phone sent. */
+data class CommandResult(val id: String, val ok: Boolean, val message: String)
 
 object StatusStore {
     private const val PREFS = "lapshow"
     private const val KEY_GIST = "gistId"
     private const val KEY_OWNER = "owner"
+    private const val KEY_TOKEN = "token"
     private const val KEY_CACHE = "cache"
     private const val KEY_CACHE_AT = "cacheAt"
 
@@ -58,6 +64,75 @@ object StatusStore {
             .remove(KEY_CACHE)
             .remove(KEY_CACHE_AT)
             .apply()
+    }
+
+    // --- control ------------------------------------------------------------
+    // Reading needs nothing. Writing a command into the gist needs a GitHub token
+    // with the `gist` scope, which stays on the phone and never goes in the repo.
+
+    fun token(ctx: Context): String? =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TOKEN, null)
+            ?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setToken(ctx: Context, value: String) {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (value.isBlank()) prefs.remove(KEY_TOKEN) else prefs.putString(KEY_TOKEN, value.trim())
+        prefs.apply()
+    }
+
+    fun canControl(ctx: Context) = token(ctx) != null
+
+    /**
+     * Ask the laptop to end a process. Blocking.
+     *
+     * Returns the command id; the agent reports the outcome in the next reading's
+     * `lastCommand`, so the caller watches for that id to come back.
+     */
+    fun sendKill(ctx: Context, proc: Proc): Result<String> {
+        val id = gistId(ctx) ?: return Result.failure(IllegalStateException("No gist id set"))
+        val tok = token(ctx)
+            ?: return Result.failure(IllegalStateException("Add a GitHub token in settings first"))
+        val commandId = UUID.randomUUID().toString()
+        val command = JSONObject()
+            .put("id", commandId)
+            .put("action", "kill")
+            .put("pid", proc.pid)
+            .put("name", proc.name)
+            .put("at", System.currentTimeMillis())
+        return runCatching {
+            val body = JSONObject().put(
+                "files",
+                JSONObject().put("command.json", JSONObject().put("content", command.toString())),
+            )
+            patch("https://api.github.com/gists/$id", tok, body.toString())
+            commandId
+        }
+    }
+
+    private fun patch(url: String, token: String, body: String) {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            // Android's HttpURLConnection is OkHttp-backed and takes PATCH directly,
+            // unlike the desktop JDK's.
+            requestMethod = "PATCH"
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("User-Agent", "lapshow-android")
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            doOutput = true
+        }
+        try {
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                error(if (code == 401 || code == 403) "Token rejected ($code)" else "HTTP $code $err")
+            }
+            conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /** Last good reading, so the widget and a cold start have something to show at once. */
@@ -166,8 +241,11 @@ object StatusStore {
             topProcesses = buildList {
                 for (i in 0 until (procs?.length() ?: 0)) {
                     val p = procs!!.optJSONObject(i) ?: continue
-                    add(Proc(p.optString("name"), p.optInt("mb"), p.optDouble("cpu", 0.0)))
+                    add(Proc(p.optString("name"), p.optInt("mb"), p.optDouble("cpu", 0.0), p.optInt("pid")))
                 }
+            },
+            lastCommand = o.optJSONObject("lastCommand")?.let {
+                CommandResult(it.optString("id"), it.optBoolean("ok"), it.optString("message"))
             },
         )
     }

@@ -24,15 +24,51 @@
         </activity>
 
         <receiver
-            android:name=".LapWidgetReceiver"
+            android:name=".LapWidget4x2Receiver"
             android:exported="true"
-            android:label="@string/widget_label">
+            android:label="@string/widget_4x2">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/lap_widget_info" />
+                android:resource="@xml/lap_widget_4x2" />
+        </receiver>
+
+        <receiver
+            android:name=".LapWidget4x1Receiver"
+            android:exported="true"
+            android:label="@string/widget_4x1">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lap_widget_4x1" />
+        </receiver>
+
+        <receiver
+            android:name=".LapWidget2x2Receiver"
+            android:exported="true"
+            android:label="@string/widget_2x2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lap_widget_2x2" />
+        </receiver>
+
+        <receiver
+            android:name=".LapWidget2x1Receiver"
+            android:exported="true"
+            android:label="@string/widget_2x1">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lap_widget_2x1" />
         </receiver>
 
     </application>
