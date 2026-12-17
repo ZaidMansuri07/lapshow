@@ -38,7 +38,7 @@ export async function collect() {
   const top = (procs?.list || [])
     .slice()
     .sort((a, b) => (b.memRss || 0) - (a.memRss || 0))
-    .slice(0, 5)
+    .slice(0, 10)
     .map((p) => ({ name: p.name, pid: p.pid, mb: round((p.memRss || 0) / 1024, 0), cpu: round(p.cpu) }))
 
   return {
