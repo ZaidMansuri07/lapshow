@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An open laptop: screen, hinge, base. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- screen -->
+    <path
+        android:pathData="M33,36 h42 a3,3 0 0 1 3,3 v24 a3,3 0 0 1 -3,3 h-42 a3,3 0 0 1 -3,-3 v-24 a3,3 0 0 1 3,-3 z"
+        android:strokeColor="#46D39A"
+        android:strokeWidth="3.5"
+        android:fillColor="#00000000" />
+
+    <!-- the live glow inside it -->
+    <path
+        android:pathData="M38,56 h8 v6 h-8 z M50,49 h8 v13 h-8 z M62,43 h8 v19 h-8 z"
+        android:fillColor="#46D39A"
+        android:fillAlpha="0.55" />
+
+    <!-- base -->
+    <path
+        android:pathData="M24,72 h60"
+        android:strokeColor="#46D39A"
+        android:strokeWidth="4"
+        android:strokeLineCap="round" />
+</vector>

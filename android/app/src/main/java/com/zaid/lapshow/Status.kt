@@ -1,0 +1,208 @@
+package com.zaid.lapshow
+
+import android.content.Context
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/** One reading of the laptop, as the agent last wrote it. */
+data class Status(
+    val at: Long,
+    val host: String,
+    val platform: String,
+    val uptimeSec: Long,
+    val cpuLoad: Double?,
+    val cores: Int?,
+    val tempC: Double?,
+    val ramUsedGb: Double?,
+    val ramTotalGb: Double?,
+    val ramPct: Int?,
+    val battPct: Int?,
+    val battCharging: Boolean,
+    val battOnAc: Boolean,
+    val battMinutesLeft: Int?,
+    val diskFreeGb: Double?,
+    val diskTotalGb: Double?,
+    val diskPct: Int?,
+    val netIface: String?,
+    val netIp: String?,
+    val gpu: String?,
+    val topProcesses: List<Proc>,
+) {
+    /** The agent pushes every minute, so nothing newer than ~3 min means the laptop is away. */
+    fun isAwake(now: Long = System.currentTimeMillis()) = now - at < 3 * 60_000L
+}
+
+data class Proc(val name: String, val mb: Int, val cpu: Double)
+
+object StatusStore {
+    private const val PREFS = "lapshow"
+    private const val KEY_GIST = "gistId"
+    private const val KEY_OWNER = "owner"
+    private const val KEY_CACHE = "cache"
+    private const val KEY_CACHE_AT = "cacheAt"
+
+    fun gistId(ctx: Context): String? =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_GIST, null)
+            ?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setGistId(ctx: Context, id: String) {
+        // A new id means a different gist, so the cached owner and reading no longer apply.
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_GIST, id.trim())
+            .remove(KEY_OWNER)
+            .remove(KEY_CACHE)
+            .remove(KEY_CACHE_AT)
+            .apply()
+    }
+
+    /** Last good reading, so the widget and a cold start have something to show at once. */
+    fun cached(ctx: Context): Status? {
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CACHE, null)
+        return raw?.let { runCatching { parse(it) }.getOrNull() }
+    }
+
+    fun cachedAt(ctx: Context): Long =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_CACHE_AT, 0L)
+
+    private fun cache(ctx: Context, raw: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_CACHE, raw)
+            .putLong(KEY_CACHE_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    /**
+     * Blocking; call it off the main thread.
+     *
+     * Two routes. The raw gist URL has no rate limit, so routine polling goes there — but it
+     * needs the owner's login, which the id alone doesn't give us. So the first fetch goes
+     * through the API (60/hour unauthenticated, plenty for one call), learns the owner, and
+     * every fetch after that uses the raw URL with a cache-buster.
+     */
+    fun fetch(ctx: Context): Result<Status> {
+        val id = gistId(ctx) ?: return Result.failure(IllegalStateException("No gist id set yet"))
+        val owner = owner(ctx)
+        if (owner != null) {
+            rawFetch(owner, id).onSuccess { content ->
+                cache(ctx, content)
+                return runCatching { parse(content) }
+            }
+            // Raw failed — the gist may have moved or the CDN is unhappy. Fall through to the API.
+        }
+        return runCatching {
+            val body = get("https://api.github.com/gists/$id", json = true)
+            val o = JSONObject(body)
+            o.optJSONObject("owner")?.optString("login")?.takeIf { it.isNotEmpty() }
+                ?.let { setOwner(ctx, it) }
+            val content = o.getJSONObject("files").getJSONObject("status.json").getString("content")
+            cache(ctx, content)
+            parse(content)
+        }
+    }
+
+    private fun rawFetch(owner: String, id: String): Result<String> = runCatching {
+        val bust = System.currentTimeMillis()
+        get("https://gist.githubusercontent.com/$owner/$id/raw/status.json?t=$bust", json = false)
+    }
+
+    private fun get(url: String, json: Boolean): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            if (json) setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("User-Agent", "lapshow-android")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) error("HTTP $code")
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun owner(ctx: Context): String? =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_OWNER, null)
+
+    private fun setOwner(ctx: Context, login: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_OWNER, login).apply()
+    }
+
+    fun parse(raw: String): Status {
+        val o = JSONObject(raw)
+        val cpu = o.optJSONObject("cpu")
+        val mem = o.optJSONObject("memory")
+        val bat = o.optJSONObject("battery")
+        val disk = o.optJSONObject("disk")
+        val net = o.optJSONObject("network")
+        val procs = o.optJSONArray("topProcesses")
+        return Status(
+            at = parseIso(o.optString("at")),
+            host = o.optString("host", "laptop"),
+            platform = o.optString("platform", ""),
+            uptimeSec = o.optLong("uptimeSec"),
+            cpuLoad = cpu?.optDoubleOrNull("loadPct"),
+            cores = cpu?.optIntOrNull("cores"),
+            tempC = cpu?.optDoubleOrNull("tempC"),
+            ramUsedGb = mem?.optDoubleOrNull("usedGb"),
+            ramTotalGb = mem?.optDoubleOrNull("totalGb"),
+            ramPct = mem?.optIntOrNull("usedPct"),
+            battPct = bat?.optIntOrNull("pct"),
+            battCharging = bat?.optBoolean("charging") ?: false,
+            battOnAc = bat?.optBoolean("onAc") ?: false,
+            battMinutesLeft = bat?.optIntOrNull("minutesLeft"),
+            diskFreeGb = disk?.optDoubleOrNull("freeGb"),
+            diskTotalGb = disk?.optDoubleOrNull("totalGb"),
+            diskPct = disk?.optIntOrNull("usedPct"),
+            netIface = net?.optStringOrNull("iface"),
+            netIp = net?.optStringOrNull("ip4"),
+            gpu = o.optStringOrNull("gpu"),
+            topProcesses = buildList {
+                for (i in 0 until (procs?.length() ?: 0)) {
+                    val p = procs!!.optJSONObject(i) ?: continue
+                    add(Proc(p.optString("name"), p.optInt("mb"), p.optDouble("cpu", 0.0)))
+                }
+            },
+        )
+    }
+
+    private fun JSONObject.optDoubleOrNull(k: String) = if (isNull(k)) null else optDouble(k)
+    private fun JSONObject.optIntOrNull(k: String) = if (isNull(k)) null else optInt(k)
+    private fun JSONObject.optStringOrNull(k: String) =
+        if (isNull(k)) null else optString(k).takeIf { it.isNotEmpty() }
+
+    private fun parseIso(s: String): Long = runCatching {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }
+            .parse(s)!!.time
+    }.getOrElse { 0L }
+}
+
+fun ago(ms: Long): String {
+    if (ms <= 0) return "never"
+    val s = (System.currentTimeMillis() - ms) / 1000
+    return when {
+        s < 10 -> "just now"
+        s < 60 -> "${s}s ago"
+        s < 3600 -> "${s / 60}m ago"
+        s < 86400 -> "${s / 3600}h ago"
+        else -> SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(ms))
+    }
+}
+
+fun uptime(sec: Long): String {
+    val d = sec / 86400
+    val h = (sec % 86400) / 3600
+    val m = (sec % 3600) / 60
+    return when {
+        d > 0 -> "${d}d ${h}h"
+        h > 0 -> "${h}h ${m}m"
+        else -> "${m}m"
+    }
+}

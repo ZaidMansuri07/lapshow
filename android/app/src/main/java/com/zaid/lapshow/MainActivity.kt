@@ -1,0 +1,314 @@
+package com.zaid.lapshow
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private val Bg = Color(0xFF0B0E12)
+private val Hair = Color(0xFF1B232C)
+private val Bright = Color(0xFFE8EDF2)
+private val Mid = Color(0xFF8A98A5)
+private val Faint = Color(0xFF55636E)
+private val Live = Color(0xFF46D39A)
+private val Warn = Color(0xFFE8B931)
+private val Hot = Color(0xFFE8604C)
+
+/** Green while there's headroom, amber when it's tight, red when it isn't. */
+private fun heat(pct: Int?): Color = when {
+    pct == null -> Mid
+    pct >= 90 -> Hot
+    pct >= 75 -> Warn
+    else -> Live
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        RefreshWorker.schedule(this)
+        setContent { App() }
+    }
+}
+
+@Composable
+private fun App() {
+    val ctx = LocalContext.current
+    var gistId by remember { mutableStateOf(StatusStore.gistId(ctx)) }
+
+    MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg)) {
+        Surface(color = Bg, modifier = Modifier.fillMaxSize()) {
+            if (gistId == null) {
+                Setup(onSaved = { gistId = it })
+            } else {
+                Dashboard(onChangeSource = { gistId = null })
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- first run
+
+@Composable
+private fun Setup(onSaved: (String) -> Unit) {
+    val ctx = LocalContext.current
+    var text by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+            .padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("lapshow", color = Bright, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Paste the gist id the agent printed when you set it up on the laptop.",
+            color = Mid, fontSize = 15.sp, lineHeight = 22.sp,
+        )
+        Spacer(Modifier.height(28.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = true,
+            label = { Text("gist id") },
+            placeholder = { Text("1411f4c7…", color = Faint) },
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontFamily = FontFamily.Monospace, fontSize = 15.sp, color = Bright,
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(20.dp))
+        Button(
+            onClick = {
+                val id = text.trim().substringAfterLast('/')
+                if (id.isNotEmpty()) {
+                    StatusStore.setGistId(ctx, id)
+                    onSaved(id)
+                }
+            },
+            enabled = text.isNotBlank(),
+            colors = ButtonDefaults.buttonColors(containerColor = Live, contentColor = Bg),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) { Text("Connect", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+// ---------------------------------------------------------------- dashboard
+
+@Composable
+private fun Dashboard(onChangeSource: () -> Unit) {
+    val ctx = LocalContext.current
+    var status by remember { mutableStateOf(StatusStore.cached(ctx)) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(status == null) }
+    var tick by remember { mutableIntStateOf(0) }
+
+    // Poll while the screen is open. The raw gist URL has no rate limit, so this is cheap.
+    LaunchedEffect(Unit) {
+        while (true) {
+            loading = status == null
+            val result = withContext(Dispatchers.IO) { StatusStore.fetch(ctx) }
+            result.onSuccess { status = it; error = null }
+                .onFailure { if (status == null) error = it.message ?: "Could not reach the gist" }
+            loading = false
+            // re-render the "updated Ns ago" line between fetches
+            repeat(10) { delay(1_000); tick++ }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp, vertical = 18.dp),
+    ) {
+        val s = status
+        Header(s, loading, tick, onChangeSource)
+
+        if (s == null) {
+            Spacer(Modifier.height(60.dp))
+            Text(
+                error ?: "Waiting for the first reading…",
+                color = if (error != null) Hot else Mid,
+                fontSize = 15.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            return@Column
+        }
+
+        Spacer(Modifier.height(26.dp))
+        Battery(s)
+        Spacer(Modifier.height(24.dp))
+
+        Meter("CPU", s.cpuLoad?.let { "${it.toInt()}%" } ?: "—", s.cpuLoad?.toInt())
+        s.cores?.let { Caption("$it cores" + (s.tempC?.let { t -> " · ${t.toInt()}°C" } ?: "")) }
+        Spacer(Modifier.height(18.dp))
+
+        Meter(
+            "Memory",
+            if (s.ramUsedGb != null && s.ramTotalGb != null) "${s.ramUsedGb} / ${s.ramTotalGb} GB" else "—",
+            s.ramPct,
+        )
+        Spacer(Modifier.height(18.dp))
+
+        Meter("Disk", s.diskFreeGb?.let { "$it GB free" } ?: "—", s.diskPct)
+        s.diskTotalGb?.let { Caption("of $it GB total") }
+
+        Spacer(Modifier.height(28.dp))
+        HorizontalDivider(color = Hair)
+        Spacer(Modifier.height(20.dp))
+
+        Meta("Uptime", uptime(s.uptimeSec))
+        s.netIface?.let { Meta("Network", listOfNotNull(it, s.netIp).joinToString(" · ")) }
+        s.gpu?.let { Meta("GPU", it) }
+        if (s.platform.isNotEmpty()) Meta("System", s.platform)
+
+        if (s.topProcesses.isNotEmpty()) {
+            Spacer(Modifier.height(26.dp))
+            Text("HEAVIEST", color = Faint, fontSize = 11.sp, letterSpacing = 1.6.sp)
+            Spacer(Modifier.height(12.dp))
+            s.topProcesses.forEach { p ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                    Text(
+                        p.name, color = Mid, fontSize = 14.sp, maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${p.mb} MB", color = Bright, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(40.dp))
+    }
+}
+
+@Composable
+private fun Header(s: Status?, loading: Boolean, @Suppress("UNUSED_PARAMETER") tick: Int, onChangeSource: () -> Unit) {
+    val awake = s?.isAwake() == true
+    val dot by animateColorAsState(if (awake) Live else Faint, label = "dot")
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                s?.host ?: "lapshow",
+                color = Bright, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            )
+            Spacer(Modifier.height(5.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(dot))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    when {
+                        s == null && loading -> "connecting…"
+                        s == null -> "no reading yet"
+                        awake -> "awake · ${ago(s.at)}"
+                        else -> "asleep · last seen ${ago(s.at)}"
+                    },
+                    color = Mid, fontSize = 13.sp,
+                )
+            }
+        }
+        TextButton(onClick = onChangeSource) { Text("Change", color = Faint, fontSize = 13.sp) }
+    }
+}
+
+@Composable
+private fun Battery(s: Status) {
+    val pct = s.battPct
+    if (pct == null) {
+        Meta("Battery", "none reported")
+        return
+    }
+    // Low battery is the alarming end here, unlike the usage meters.
+    val color = when {
+        s.battOnAc -> Live
+        pct <= 15 -> Hot
+        pct <= 30 -> Warn
+        else -> Bright
+    }
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text(
+            "$pct",
+            color = color, fontSize = 64.sp, fontWeight = FontWeight.Light,
+            fontFamily = FontFamily.Monospace,
+        )
+        Text("%", color = color, fontSize = 24.sp, modifier = Modifier.padding(bottom = 10.dp))
+        Spacer(Modifier.weight(1f))
+        Text(
+            when {
+                s.battCharging -> "charging"
+                s.battOnAc -> "on AC"
+                s.battMinutesLeft != null -> "${uptime(s.battMinutesLeft * 60L)} left"
+                else -> "on battery"
+            },
+            color = Mid, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp),
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    Bar(pct, color)
+}
+
+@Composable
+private fun Meter(label: String, value: String, pct: Int?) {
+    Row {
+        Text(label, color = Mid, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Text(value, color = Bright, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
+    }
+    Spacer(Modifier.height(8.dp))
+    Bar(pct, heat(pct))
+}
+
+@Composable
+private fun Bar(pct: Int?, color: Color) {
+    val fraction by animateFloatAsState(((pct ?: 0).coerceIn(0, 100)) / 100f, label = "bar")
+    Box(
+        Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(Hair),
+    ) {
+        Box(
+            Modifier.fillMaxWidth(fraction).fillMaxHeight()
+                .clip(RoundedCornerShape(50)).background(color),
+        )
+    }
+}
+
+@Composable
+private fun Caption(text: String) {
+    Spacer(Modifier.height(6.dp))
+    Text(text, color = Faint, fontSize = 12.sp)
+}
+
+@Composable
+private fun Meta(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(label, color = Faint, fontSize = 14.sp, modifier = Modifier.width(96.dp))
+        Text(value, color = Mid, fontSize = 14.sp)
+    }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "lapshow-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pushes this laptop's vitals to a GitHub gist so the lapshow phone app can read them from anywhere.",
+  "scripts": {
+    "setup": "node setup.mjs",
+    "start": "node agent.mjs",
+    "once": "node agent.mjs --once"
+  },
+  "dependencies": {
+    "systeminformation": "^5.23.5"
+  }
+}

@@ -1,0 +1,12 @@
+node_modules/
+agent/config.json
+agent/*.log
+
+# Android
+build/
+.gradle/
+.kotlin/
+.idea/
+local.properties
+*.apk
+dist/
