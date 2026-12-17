@@ -38,6 +38,10 @@ export function parseCommand(text) {
 export async function execute(cmd) {
   const done = (ok, message) => ({ id: cmd.id, ok, message, at: new Date().toISOString() })
 
+  // The caller pushes a freshly collected reading straight after every command,
+  // so "refresh" needs nothing here beyond saying yes.
+  if (cmd.action === 'refresh') return done(true, 'Refreshed')
+
   if (cmd.action !== 'kill') return done(false, `Unknown action "${cmd.action}"`)
 
   const pid = Number(cmd.pid)

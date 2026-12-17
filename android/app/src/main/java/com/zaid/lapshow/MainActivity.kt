@@ -5,7 +5,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -86,6 +94,11 @@ private fun Setup(canCancel: Boolean, onDone: () -> Unit) {
     var id by remember { mutableStateOf(StatusStore.gistId(ctx).orEmpty()) }
     var token by remember { mutableStateOf(StatusStore.token(ctx).orEmpty()) }
 
+    // Easy mistake, and GitHub's only answer to it is a bare 401 much later.
+    val looksLikeGistId = token.trim().matches(Regex("[0-9a-fA-F]{20,}"))
+    val tokenLooksWrong = token.isNotBlank() &&
+        !token.trim().startsWith("ghp_") && !token.trim().startsWith("github_pat_")
+
     val field = androidx.compose.ui.text.TextStyle(
         fontFamily = FontFamily.Monospace, fontSize = 15.sp, color = Bright,
     )
@@ -142,6 +155,16 @@ private fun Setup(canCancel: Boolean, onDone: () -> Unit) {
             colors = colors,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            isError = tokenLooksWrong,
+            supportingText = if (tokenLooksWrong) {
+                {
+                    Text(
+                        if (looksLikeGistId) "That's a gist id, not a token. A token starts with ghp_."
+                        else "A GitHub token starts with ghp_ or github_pat_.",
+                        color = Hot, fontSize = 12.sp,
+                    )
+                }
+            } else null,
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -184,7 +207,29 @@ private fun Dashboard(onChangeSource: () -> Unit) {
     var awaiting by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
     var noteOk by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    // A plain re-read only gets whatever the laptop last pushed, up to a minute old.
+    // With a token we ask it for a reading now and wait for one newer than we hold.
+    val refresh: () -> Unit = refresh@{
+        if (refreshing) return@refresh
+        refreshing = true
+        scope.launch {
+            val before = status?.at ?: 0L
+            if (canControl) withContext(Dispatchers.IO) { StatusStore.requestRefresh(ctx) }
+            var tries = 0
+            while (tries < 12) {
+                withContext(Dispatchers.IO) { StatusStore.fetch(ctx) }
+                    .onSuccess { status = it; error = null }
+                if ((status?.at ?: 0L) > before) break
+                if (!canControl) break
+                delay(1_200)
+                tries++
+            }
+            refreshing = false
+        }
+    }
 
     // Poll while the screen is open. The raw gist URL has no rate limit, so this is cheap.
     LaunchedEffect(Unit) {
@@ -254,7 +299,7 @@ private fun Dashboard(onChangeSource: () -> Unit) {
             .padding(horizontal = 22.dp, vertical = 18.dp),
     ) {
         val s = status
-        Header(s, loading, tick, onChangeSource)
+        Header(s, loading, tick, refreshing, refresh, onChangeSource)
 
         if (s == null) {
             Spacer(Modifier.height(60.dp))
@@ -302,8 +347,9 @@ private fun Dashboard(onChangeSource: () -> Unit) {
                 if (!canControl) {
                     Text("read-only", color = Faint, fontSize = 11.sp)
                 }
+                Spin(refreshing, refresh, size = 17)
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(4.dp))
             s.topProcesses.forEach { p ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -343,7 +389,14 @@ private fun Dashboard(onChangeSource: () -> Unit) {
 }
 
 @Composable
-private fun Header(s: Status?, loading: Boolean, @Suppress("UNUSED_PARAMETER") tick: Int, onChangeSource: () -> Unit) {
+private fun Header(
+    s: Status?,
+    loading: Boolean,
+    @Suppress("UNUSED_PARAMETER") tick: Int,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    onChangeSource: () -> Unit,
+) {
     val awake = s?.isAwake() == true
     val dot by animateColorAsState(if (awake) Live else Faint, label = "dot")
 
@@ -368,7 +421,28 @@ private fun Header(s: Status?, loading: Boolean, @Suppress("UNUSED_PARAMETER") t
                 )
             }
         }
+        Spin(refreshing, onRefresh)
         TextButton(onClick = onChangeSource) { Text("Change", color = Faint, fontSize = 13.sp) }
+    }
+}
+
+/** The round arrow. It turns while a reading is on its way. */
+@Composable
+private fun Spin(spinning: Boolean, onClick: () -> Unit, size: Int = 20) {
+    val transition = rememberInfiniteTransition(label = "spin")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing)),
+        label = "angle",
+    )
+    IconButton(onClick = onClick, enabled = !spinning, modifier = Modifier.size((size + 18).dp)) {
+        Icon(
+            Icons.Rounded.Refresh,
+            contentDescription = "Refresh",
+            tint = if (spinning) Live else Mid,
+            modifier = Modifier.size(size.dp).rotate(if (spinning) angle else 0f),
+        )
     }
 }
 

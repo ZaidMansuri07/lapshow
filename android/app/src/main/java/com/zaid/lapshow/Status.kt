@@ -88,16 +88,21 @@ object StatusStore {
      * Returns the command id; the agent reports the outcome in the next reading's
      * `lastCommand`, so the caller watches for that id to come back.
      */
-    fun sendKill(ctx: Context, proc: Proc): Result<String> {
+    fun sendKill(ctx: Context, proc: Proc): Result<String> =
+        send(ctx) { it.put("action", "kill").put("pid", proc.pid).put("name", proc.name) }
+
+    /**
+     * Ask the laptop to take a reading now rather than waiting for its next push.
+     * Without this a refresh only re-reads whatever the laptop last wrote.
+     */
+    fun requestRefresh(ctx: Context): Result<String> = send(ctx) { it.put("action", "refresh") }
+
+    private fun send(ctx: Context, fill: (JSONObject) -> JSONObject): Result<String> {
         val id = gistId(ctx) ?: return Result.failure(IllegalStateException("No gist id set"))
         val tok = token(ctx)
             ?: return Result.failure(IllegalStateException("Add a GitHub token in settings first"))
         val commandId = UUID.randomUUID().toString()
-        val command = JSONObject()
-            .put("id", commandId)
-            .put("action", "kill")
-            .put("pid", proc.pid)
-            .put("name", proc.name)
+        val command = fill(JSONObject().put("id", commandId))
             .put("at", System.currentTimeMillis())
         return runCatching {
             val body = JSONObject().put(
