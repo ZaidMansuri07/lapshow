@@ -51,13 +51,15 @@ export async function execute(cmd) {
   let actual
   try {
     const { stdout } = await run('tasklist', ['/fi', `PID eq ${pid}`, '/fo', 'csv', '/nh'])
-    const first = stdout.trim().split('\n')[0] || ''
-    actual = (first.split('","')[0] || '').replace(/^"/, '').toLowerCase()
+    const first = (stdout.trim().split('\n')[0] || '').trim()
+    // tasklist answers a miss with prose ("INFO: No tasks are running..."), not CSV,
+    // so anything that isn't a quoted row means the process has already gone.
+    actual = first.startsWith('"') ? first.slice(1).split('","')[0].toLowerCase() : null
   } catch (e) {
     return done(false, `Could not look up pid ${pid}: ${e.message}`)
   }
 
-  if (!actual || actual === 'info:') return done(false, `No process with pid ${pid} any more`)
+  if (!actual) return done(false, `${cmd.name || `pid ${pid}`} is already gone`)
   if (PROTECTED.has(actual)) return done(false, `Refused: ${actual} keeps Windows running`)
   if (name && actual !== name) return done(false, `pid ${pid} is now ${actual}, not ${cmd.name}`)
 
