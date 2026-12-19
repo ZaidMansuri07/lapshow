@@ -16,6 +16,7 @@ data class Status(
     val host: String,
     val platform: String,
     val uptimeSec: Long,
+    val locked: Boolean,
     val cpuLoad: Double?,
     val cores: Int?,
     val tempC: Double?,
@@ -96,6 +97,12 @@ object StatusStore {
      * Without this a refresh only re-reads whatever the laptop last wrote.
      */
     fun requestRefresh(ctx: Context): Result<String> = send(ctx) { it.put("action", "refresh") }
+
+    /**
+     * Lock the laptop's session. There is deliberately no unlock: Windows will not
+     * release a locked session without the password, and nothing can change that.
+     */
+    fun sendLock(ctx: Context): Result<String> = send(ctx) { it.put("action", "lock") }
 
     private fun send(ctx: Context, fill: (JSONObject) -> JSONObject): Result<String> {
         val id = gistId(ctx) ?: return Result.failure(IllegalStateException("No gist id set"))
@@ -227,6 +234,7 @@ object StatusStore {
             host = o.optString("host", "laptop"),
             platform = o.optString("platform", ""),
             uptimeSec = o.optLong("uptimeSec"),
+            locked = o.optBoolean("locked", false),
             cpuLoad = cpu?.optDoubleOrNull("loadPct"),
             cores = cpu?.optIntOrNull("cores"),
             tempC = cpu?.optDoubleOrNull("tempC"),

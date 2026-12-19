@@ -55,14 +55,19 @@ Settings worth knowing:
 
 ### Keeping it running
 
-The agent only reports while it's running. To start it at logon:
+The agent only reports while it is running, so install the scheduled task:
 
 ```powershell
-schtasks /create /tn lapshow-agent /sc onlogon /rl limited ^
-  /tr "cmd /c cd /d C:\path\to\lapshow\agent && node agent.mjs" /f
+powershell -ExecutionPolicy Bypass -File agent\install-task.ps1
 ```
 
-Remove it with `schtasks /delete /tn lapshow-agent /f`.
+That registers **lapshow-agent** with two triggers: at logon, and every ten minutes
+as a self-heal. The repeat matters — the agent once stopped without a reboot, and a
+logon trigger alone would not have noticed. `run-agent.cmd` refuses to start a second
+agent, so the repeat costs nothing, and `start-agent.vbs` keeps the console window off
+your screen. It is set to run on battery and never time out.
+
+Remove it with `Unregister-ScheduledTask -TaskName lapshow-agent -Confirm:$false`.
 
 ## Phone app
 
@@ -81,6 +86,17 @@ id, done.
 
 The first read goes through the GitHub API to learn the gist owner, then every read after
 that uses the raw URL, which has no rate limit.
+
+## Locking the laptop
+
+The padlock in the header locks the session — one tap, no dialog. It turns green and
+goes inert once the laptop is locked.
+
+**There is no unlock, and there cannot be.** Windows will not release a locked session
+without the password; no API exposes it. The lock state is read from whether
+`LogonUI.exe` is running, and it is shown next to the hostname so you can tell at a
+glance. It also explains a black screen if the screen viewer ever lands: Windows
+refuses to capture a locked session.
 
 ## Ending a process from the phone
 

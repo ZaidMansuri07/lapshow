@@ -35,6 +35,10 @@ export async function collect() {
   const online = (net || []).filter((n) => !n.internal && n.operstate === 'up' && n.ip4)
   const wifi = online.find((n) => /wi-?fi|wlan|wireless/i.test(n.iface)) || online[0] || null
 
+  // LogonUI.exe only runs while the lock screen is up, so its presence is a
+  // reliable read of whether the session is locked.
+  const locked = (procs?.list || []).some((p) => /^logonui\.exe$/i.test(p.name || ''))
+
   const top = (procs?.list || [])
     .slice()
     .sort((a, b) => (b.memRss || 0) - (a.memRss || 0))
@@ -47,6 +51,7 @@ export async function collect() {
     host: os.hostname(),
     platform: `${os.type()} ${os.release()}`,
     uptimeSec: Math.round(os.uptime()),
+    locked,
 
     cpu: {
       loadPct: round(load?.currentLoad),

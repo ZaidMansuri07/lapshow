@@ -12,6 +12,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -231,6 +232,20 @@ private fun Dashboard(onChangeSource: () -> Unit) {
         }
     }
 
+    val lock: () -> Unit = {
+        note = "Locking…"
+        noteOk = true
+        scope.launch {
+            withContext(Dispatchers.IO) { StatusStore.sendLock(ctx) }
+                .onSuccess { id ->
+                    awaiting = id
+                    note = "Asked the laptop to lock…"
+                    noteOk = true
+                }
+                .onFailure { note = it.message ?: "Could not send the command"; noteOk = false }
+        }
+    }
+
     // Poll while the screen is open. The raw gist URL has no rate limit, so this is cheap.
     LaunchedEffect(Unit) {
         while (true) {
@@ -299,7 +314,7 @@ private fun Dashboard(onChangeSource: () -> Unit) {
             .padding(horizontal = 22.dp, vertical = 18.dp),
     ) {
         val s = status
-        Header(s, loading, tick, refreshing, refresh, onChangeSource)
+        Header(s, loading, tick, refreshing, refresh, canControl, lock, onChangeSource)
 
         if (s == null) {
             Spacer(Modifier.height(60.dp))
@@ -395,6 +410,8 @@ private fun Header(
     @Suppress("UNUSED_PARAMETER") tick: Int,
     refreshing: Boolean,
     onRefresh: () -> Unit,
+    canControl: Boolean,
+    onLock: () -> Unit,
     onChangeSource: () -> Unit,
 ) {
     val awake = s?.isAwake() == true
@@ -414,6 +431,7 @@ private fun Header(
                     when {
                         s == null && loading -> "connecting…"
                         s == null -> "no reading yet"
+                        awake && s.locked -> "locked · ${ago(s.at)}"
                         awake -> "awake · ${ago(s.at)}"
                         else -> "asleep · last seen ${ago(s.at)}"
                     },
@@ -421,8 +439,25 @@ private fun Header(
                 )
             }
         }
+        if (canControl && s != null) LockButton(s.locked, onLock)
         Spin(refreshing, onRefresh)
         TextButton(onClick = onChangeSource) { Text("Change", color = Faint, fontSize = 13.sp) }
+    }
+}
+
+/**
+ * Locks the laptop. Green and inert once it's locked — there is no unlock,
+ * because Windows won't give a session back without the password.
+ */
+@Composable
+private fun LockButton(locked: Boolean, onLock: () -> Unit) {
+    IconButton(onClick = onLock, enabled = !locked, modifier = Modifier.size(38.dp)) {
+        Icon(
+            Icons.Rounded.Lock,
+            contentDescription = if (locked) "Laptop is locked" else "Lock the laptop",
+            tint = if (locked) Live else Mid,
+            modifier = Modifier.size(19.dp),
+        )
     }
 }
 

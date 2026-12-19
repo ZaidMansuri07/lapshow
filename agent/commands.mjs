@@ -42,6 +42,18 @@ export async function execute(cmd) {
   // so "refresh" needs nothing here beyond saying yes.
   if (cmd.action === 'refresh') return done(true, 'Refreshed')
 
+  if (cmd.action === 'lock') {
+    try {
+      // Windows locks a session on request but will never unlock one without the
+      // password, so this is deliberately one-way. There is no "unlock" command.
+      await run('rundll32.exe', ['user32.dll,LockWorkStation'])
+      return done(true, 'Locked')
+    } catch (e) {
+      const why = (e.stderr || e.message || '').trim().split('\n')[0]
+      return done(false, `Could not lock: ${why}`)
+    }
+  }
+
   if (cmd.action !== 'kill') return done(false, `Unknown action "${cmd.action}"`)
 
   const pid = Number(cmd.pid)
