@@ -33,6 +33,10 @@ data class Status(
     val netIface: String?,
     val netIp: String?,
     val gpu: String?,
+    val gpuTempC: Double?,
+    val gpuUtilPct: Int?,
+    val gpuWatts: Double?,
+    val fans: Fans?,
     val topProcesses: List<Proc>,
     val lastCommand: CommandResult?,
 ) {
@@ -41,6 +45,17 @@ data class Status(
 }
 
 data class Proc(val name: String, val mb: Int, val cpu: Double, val pid: Int)
+
+/** Fan speeds and mode, when the laptop exposes them. */
+data class Fans(
+    val mode: String?,
+    val cpuRpm: Int?,
+    val gpuRpm: Int?,
+    val cpuDutyPct: Int?,
+    val powerMode: String?,
+) {
+    val isMax get() = mode == "max"
+}
 
 /** What the laptop made of the last command the phone sent. */
 data class CommandResult(val id: String, val ok: Boolean, val message: String)
@@ -103,6 +118,10 @@ object StatusStore {
      * release a locked session without the password, and nothing can change that.
      */
     fun sendLock(ctx: Context): Result<String> = send(ctx) { it.put("action", "lock") }
+
+    /** Only auto and max — the vendor DLL's custom-curve path writes raw firmware tables. */
+    fun sendFanMode(ctx: Context, mode: String): Result<String> =
+        send(ctx) { it.put("action", "fan").put("mode", mode) }
 
     private fun send(ctx: Context, fill: (JSONObject) -> JSONObject): Result<String> {
         val id = gistId(ctx) ?: return Result.failure(IllegalStateException("No gist id set"))
@@ -251,6 +270,18 @@ object StatusStore {
             netIface = net?.optStringOrNull("iface"),
             netIp = net?.optStringOrNull("ip4"),
             gpu = o.optStringOrNull("gpu"),
+            gpuTempC = o.optJSONObject("gpuSensors")?.optDoubleOrNull("tempC"),
+            gpuUtilPct = o.optJSONObject("gpuSensors")?.optIntOrNull("utilPct"),
+            gpuWatts = o.optJSONObject("gpuSensors")?.optDoubleOrNull("watts"),
+            fans = o.optJSONObject("fans")?.let {
+                Fans(
+                    mode = it.optStringOrNull("mode"),
+                    cpuRpm = it.optIntOrNull("cpuRpm"),
+                    gpuRpm = it.optIntOrNull("gpuRpm"),
+                    cpuDutyPct = it.optIntOrNull("cpuDutyPct"),
+                    powerMode = it.optStringOrNull("powerMode"),
+                )
+            },
             topProcesses = buildList {
                 for (i in 0 until (procs?.length() ?: 0)) {
                     val p = procs!!.optJSONObject(i) ?: continue

@@ -7,6 +7,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
+import { setFanMode } from './hardware.mjs'
+
 const run = promisify(execFile)
 
 /** Ending any of these bluescreens Windows or logs the session out. Never touch them. */
@@ -41,6 +43,15 @@ export async function execute(cmd) {
   // The caller pushes a freshly collected reading straight after every command,
   // so "refresh" needs nothing here beyond saying yes.
   if (cmd.action === 'refresh') return done(true, 'Refreshed')
+
+  if (cmd.action === 'fan') {
+    try {
+      const mode = await setFanMode(String(cmd.mode || ''))
+      return done(true, mode === 'max' ? 'Fans on max' : 'Fans back to auto')
+    } catch (e) {
+      return done(false, e.message)
+    }
+  }
 
   if (cmd.action === 'lock') {
     try {

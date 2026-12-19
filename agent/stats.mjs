@@ -2,6 +2,7 @@
 // hides a sensor gets null for it rather than crashing the agent.
 import si from 'systeminformation'
 import os from 'node:os'
+import { fans, gpu as gpuSensors } from './hardware.mjs'
 
 const round = (n, d = 1) => (typeof n === 'number' && isFinite(n) ? Number(n.toFixed(d)) : null)
 const gb = (bytes) => round(bytes / 1024 ** 3)
@@ -16,7 +17,7 @@ async function settle(label, fn) {
 }
 
 export async function collect() {
-  const [load, mem, battery, temp, disks, net, procs, graphics] = await Promise.all([
+  const [load, mem, battery, temp, disks, net, procs, graphics, fan, gpuTemp] = await Promise.all([
     settle('cpu load', () => si.currentLoad()),
     settle('memory', () => si.mem()),
     settle('battery', () => si.battery()),
@@ -25,6 +26,8 @@ export async function collect() {
     settle('wifi', () => si.networkInterfaces()),
     settle('processes', () => si.processes()),
     settle('graphics', () => si.graphics()),
+    settle('fans', () => fans()),
+    settle('gpu sensors', () => gpuSensors()),
   ])
 
   // the system drive, whichever letter it is
@@ -56,9 +59,22 @@ export async function collect() {
     cpu: {
       loadPct: round(load?.currentLoad),
       cores: os.cpus()?.length ?? null,
-      tempC: round(temp?.main) ?? null,
+      // systeminformation finds no sensor on this laptop; the vendor DLL does.
+      tempC: round(temp?.main) ?? fan?.cpuTempC ?? null,
       tempMaxC: round(temp?.max) ?? null,
     },
+
+    gpuSensors: gpuTemp,
+
+    fans: fan
+      ? {
+          mode: fan.mode,
+          cpuRpm: fan.cpuRpm,
+          gpuRpm: fan.gpuRpm,
+          cpuDutyPct: fan.cpuDutyPct,
+          powerMode: fan.powerMode,
+        }
+      : null,
 
     memory: {
       usedGb: mem ? gb(mem.active ?? mem.used) : null,

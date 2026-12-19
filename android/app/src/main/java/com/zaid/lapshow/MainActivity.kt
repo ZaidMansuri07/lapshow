@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -232,6 +233,16 @@ private fun Dashboard(onChangeSource: () -> Unit) {
         }
     }
 
+    val setFan: (String) -> Unit = { mode ->
+        note = if (mode == "max") "Setting fans to max…" else "Setting fans to auto…"
+        noteOk = true
+        scope.launch {
+            withContext(Dispatchers.IO) { StatusStore.sendFanMode(ctx, mode) }
+                .onSuccess { id -> awaiting = id }
+                .onFailure { note = it.message ?: "Could not send the command"; noteOk = false }
+        }
+    }
+
     val lock: () -> Unit = {
         note = "Locking…"
         noteOk = true
@@ -344,6 +355,59 @@ private fun Dashboard(onChangeSource: () -> Unit) {
 
         Meter("Disk", s.diskFreeGb?.let { "$it GB free" } ?: "—", s.diskPct)
         s.diskTotalGb?.let { Caption("of $it GB total") }
+
+        if (s.tempC != null || s.gpuTempC != null) {
+            Spacer(Modifier.height(28.dp))
+            HorizontalDivider(color = Hair)
+            Spacer(Modifier.height(20.dp))
+            Text("TEMPERATURE", color = Faint, fontSize = 11.sp, letterSpacing = 1.6.sp)
+            Spacer(Modifier.height(12.dp))
+            s.tempC?.let { Temp("CPU", it, null) }
+            s.gpuTempC?.let {
+                Spacer(Modifier.height(16.dp))
+                Temp(
+                    "GPU", it,
+                    listOfNotNull(
+                        s.gpuUtilPct?.let { u -> "$u%" },
+                        s.gpuWatts?.let { w -> "$w W" },
+                    ).joinToString(" · ").ifEmpty { null },
+                )
+            }
+        }
+
+        s.fans?.let { f ->
+            Spacer(Modifier.height(26.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("FANS", color = Faint, fontSize = 11.sp, letterSpacing = 1.6.sp)
+                Spacer(Modifier.weight(1f))
+                if (canControl) {
+                    FanChip("Auto", !f.isMax) { setFan("auto") }
+                    Spacer(Modifier.width(8.dp))
+                    FanChip("Max", f.isMax) { setFan("max") }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row {
+                Text("CPU", color = Mid, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text(
+                    listOfNotNull(
+                        f.cpuRpm?.let { "$it rpm" },
+                        f.cpuDutyPct?.let { "$it%" },
+                    ).joinToString(" · ").ifEmpty { "—" },
+                    color = Bright, fontSize = 15.sp, fontFamily = FontFamily.Monospace,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row {
+                Text("GPU", color = Mid, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text(
+                    f.gpuRpm?.let { "$it rpm" } ?: "—",
+                    color = Bright, fontSize = 15.sp, fontFamily = FontFamily.Monospace,
+                )
+            }
+            f.powerMode?.let { Caption("power mode: $it") }
+            if (!canControl) Caption("add a token to change fan mode")
+        }
 
         Spacer(Modifier.height(28.dp))
         HorizontalDivider(color = Hair)
@@ -515,6 +579,46 @@ private fun Battery(s: Status) {
     }
     Spacer(Modifier.height(10.dp))
     Bar(pct, color)
+}
+
+/** A temperature with its own scale: 100 °C is the top of the bar, not 100%. */
+@Composable
+private fun Temp(label: String, celsius: Double, extra: String?) {
+    val c = celsius.toInt()
+    val color = when {
+        c >= 90 -> Hot
+        c >= 75 -> Warn
+        else -> Live
+    }
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text(label, color = Mid, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        extra?.let {
+            Text(it, color = Faint, fontSize = 13.sp, modifier = Modifier.padding(end = 10.dp))
+        }
+        Text("$c°C", color = color, fontSize = 17.sp, fontFamily = FontFamily.Monospace)
+    }
+    Spacer(Modifier.height(8.dp))
+    Bar(c.coerceIn(0, 100), color)
+}
+
+/** Auto / Max. The vendor DLL exposes nothing else that is safe to write. */
+@Composable
+private fun FanChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) Live else Color.Transparent)
+            .then(if (selected) Modifier else Modifier.background(Hair, RoundedCornerShape(50)))
+            .clickable(enabled = !selected, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 7.dp),
+    ) {
+        Text(
+            label,
+            color = if (selected) Bg else Mid,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
+    }
 }
 
 @Composable
